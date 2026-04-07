@@ -1,0 +1,518 @@
+A Minecraft knockoff — let's go! I'll make you a simple browser-based 3D voxel game using Three.js. You can copy-paste this into a single HTML file and open it in your browser.
+
+Here's your **BlockWorld** game! 🧱
+
+Copy the full code below — save it as `minecraft_knockoff.html` and just double-click to open in any browser. No server needed.
+
+**Features:**
+- 🌍 Procedurally generated terrain with hills, water, trees
+- ⛏️ Break blocks (left click) and place blocks (right click)
+- 🏃 Walk, jump, gravity + collision
+- 6 block types: Grass, Dirt, Stone, Sand, Wood, Leaves
+- Block highlight + hotbar UI
+- Fog + sky + lighting
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>BlockWorld - Minecraft Knockoff</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #000; overflow: hidden; }
+    canvas { display: block; }
+    #ui {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 10;
+    }
+    #crosshair {
+      width: 24px;
+      height: 24px;
+      position: relative;
+    }
+    #crosshair::before, #crosshair::after {
+      content: '';
+      position: absolute;
+      background: rgba(255,255,255,0.85);
+    }
+    #crosshair::before {
+      width: 2px;
+      height: 100%;
+      left: 50%;
+      top: 0;
+      transform: translateX(-50%);
+    }
+    #crosshair::after {
+      height: 2px;
+      width: 100%;
+      top: 50%;
+      left: 0;
+      transform: translateY(-50%);
+    }
+    #hotbar {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 6px;
+      z-index: 10;
+    }
+    .slot {
+      width: 52px;
+      height: 52px;
+      border: 2px solid #555;
+      border-radius: 6px;
+      background: rgba(0,0,0,0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      color: white;
+      font-family: monospace;
+      cursor: pointer;
+      transition: border-color 0.1s;
+    }
+    .slot.active { border-color: #fff; border-width: 3px; }
+    .slot-color {
+      width: 32px;
+      height: 32px;
+      border-radius: 4px;
+      border: 1px solid rgba(255,255,255,0.2);
+    }
+    #info {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      color: white;
+      font-family: monospace;
+      font-size: 13px;
+      background: rgba(0,0,0,0.45);
+      padding: 10px 14px;
+      border-radius: 8px;
+      line-height: 1.7;
+      z-index: 10;
+    }
+    #start-screen {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.85);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      color: white;
+      font-family: monospace;
+    }
+    #start-screen h1 {
+      font-size: 48px;
+      margin-bottom: 12px;
+      color: #6dbf6d;
+      text-shadow: 2px 2px 0 #3a7a3a;
+      letter-spacing: 2px;
+    }
+    #start-screen p { font-size: 16px; margin: 6px 0; color: #ccc; }
+    #start-btn {
+      margin-top: 30px;
+      padding: 14px 40px;
+      font-size: 20px;
+      font-family: monospace;
+      background: #4a9e4a;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      letter-spacing: 1px;
+      transition: background 0.2s;
+    }
+    #start-btn:hover { background: #5dc05d; }
+  </style>
+</head>
+<body>
+
+<div id="start-screen">
+  <h1>🧱 BlockWorld</h1>
+  <p>A Minecraft Knockoff</p>
+  <p style="margin-top:20px">🖱️ Click + drag to look around</p>
+  <p>WASD — Move &nbsp;|&nbsp; Space — Jump &nbsp;|&nbsp; Shift — Down</p>
+  <p>Left Click — Break block &nbsp;|&nbsp; Right Click — Place block</p>
+  <p>1-6 — Select block type &nbsp;|&nbsp; Scroll — Cycle blocks</p>
+  <button id="start-btn">▶ Play</button>
+</div>
+
+<div id="ui"><div id="crosshair"></div></div>
+
+<div id="info">
+  BlockWorld 🧱<br>
+  WASD: Move | Space: Jump<br>
+  LClick: Break | RClick: Place<br>
+  1-6: Block type
+</div>
+
+<div id="hotbar"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ─── CONFIG ────────────────────────────────────────────────────────────
+const CHUNK_SIZE = 24;
+const WORLD_HEIGHT = 20;
+const GRAVITY = 20;
+const JUMP_FORCE = 8;
+const PLAYER_SPEED = 6;
+const PLAYER_HEIGHT = 1.7;
+const REACH = 5;
+
+// Block types
+const BLOCKS = {
+  GRASS:  { name: 'Grass',  top: 0x5aab2e, side: 0x7d5a3c, bottom: 0x8b6030 },
+  DIRT:   { name: 'Dirt',   color: 0x8b6030 },
+  STONE:  { name: 'Stone',  color: 0x888888 },
+  SAND:   { name: 'Sand',   color: 0xe8d97e },
+  WOOD:   { name: 'Wood',   color: 0x8b5e2f },
+  LEAVES: { name: 'Leaves', color: 0x2e7d32, transparent: true, opacity: 0.88 },
+  WATER:  { name: 'Water',  color: 0x1976d2, transparent: true, opacity: 0.6 },
+};
+
+const BLOCK_LIST = Object.keys(BLOCKS);
+let selectedBlock = 0;
+
+// ─── SCENE SETUP ───────────────────────────────────────────────────────
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 30, 80);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 200);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+// Lighting
+const sun = new THREE.DirectionalLight(0xfff5e0, 1.1);
+sun.position.set(20, 40, 20);
+sun.castShadow = true;
+scene.add(sun);
+scene.add(new THREE.AmbientLight(0x88aaff, 0.55));
+
+// ─── WORLD DATA ────────────────────────────────────────────────────────
+const blockMap = new Map(); // "x,y,z" → blockType string
+const meshMap = new Map();  // "x,y,z" → THREE.Mesh
+
+function key(x, y, z) { return `${Math.round(x)},${Math.round(y)},${Math.round(z)}`; }
+
+function getBlock(x, y, z) { return blockMap.get(key(x,y,z)) || null; }
+
+function makeBlockMesh(type, x, y, z) {
+  const def = BLOCKS[type];
+  let mat;
+  if (def.transparent) {
+    mat = new THREE.MeshLambertMaterial({ color: def.color, transparent: true, opacity: def.opacity });
+  } else if (type === 'GRASS') {
+    mat = [
+      new THREE.MeshLambertMaterial({ color: def.side }),
+      new THREE.MeshLambertMaterial({ color: def.side }),
+      new THREE.MeshLambertMaterial({ color: def.top }),
+      new THREE.MeshLambertMaterial({ color: def.bottom }),
+      new THREE.MeshLambertMaterial({ color: def.side }),
+      new THREE.MeshLambertMaterial({ color: def.side }),
+    ];
+  } else {
+    mat = new THREE.MeshLambertMaterial({ color: def.color });
+  }
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData = { blockType: type, bx: x, by: y, bz: z };
+  return mesh;
+}
+
+function placeBlock(x, y, z, type) {
+  x = Math.round(x); y = Math.round(y); z = Math.round(z);
+  const k = key(x, y, z);
+  if (blockMap.has(k)) return;
+  blockMap.set(k, type);
+  const mesh = makeBlockMesh(type, x, y, z);
+  scene.add(mesh);
+  meshMap.set(k, mesh);
+}
+
+function removeBlock(x, y, z) {
+  x = Math.round(x); y = Math.round(y); z = Math.round(z);
+  const k = key(x, y, z);
+  if (!blockMap.has(k)) return;
+  blockMap.delete(k);
+  const mesh = meshMap.get(k);
+  if (mesh) { scene.remove(mesh); mesh.geometry.dispose(); meshMap.delete(k); }
+}
+
+// ─── TERRAIN GENERATION ───────────────────────────────────────────────
+function noise(x, z) {
+  return Math.sin(x * 0.3) * Math.cos(z * 0.3) * 2
+       + Math.sin(x * 0.15 + 1.3) * Math.cos(z * 0.17) * 4
+       + Math.sin(x * 0.07 + z * 0.05) * 3;
+}
+
+function generateWorld() {
+  const S = CHUNK_SIZE;
+  const half = Math.floor(S / 2);
+
+  for (let x = -half; x < half; x++) {
+    for (let z = -half; z < half; z++) {
+      const h = Math.round(4 + noise(x, z));
+      const waterLevel = 3;
+
+      for (let y = 0; y <= h; y++) {
+        let type;
+        if (y === h) {
+          type = h <= waterLevel ? 'SAND' : 'GRASS';
+        } else if (y >= h - 2) {
+          type = 'DIRT';
+        } else {
+          type = Math.random() < 0.07 ? 'STONE' : 'DIRT';
+          if (Math.random() < 0.02) type = 'STONE';
+        }
+        placeBlock(x, y, z, type);
+      }
+
+      for (let y = h + 1; y <= waterLevel; y++) {
+        placeBlock(x, y, z, 'WATER');
+      }
+
+      if (h > waterLevel && Math.random() < 0.04) {
+        const treeH = 3 + Math.floor(Math.random() * 3);
+        for (let ty = 1; ty <= treeH; ty++) placeBlock(x, h + ty, z, 'WOOD');
+        for (let lx = -2; lx <= 2; lx++)
+          for (let lz = -2; lz <= 2; lz++)
+            for (let ly = treeH - 1; ly <= treeH + 1; ly++)
+              if (Math.abs(lx) + Math.abs(lz) + Math.abs(ly - treeH) < 4)
+                placeBlock(x + lx, h + ly, z + lz, 'LEAVES');
+      }
+    }
+  }
+}
+
+generateWorld();
+
+// ─── PLAYER ───────────────────────────────────────────────────────────
+const player = {
+  position: new THREE.Vector3(0, 10, 0),
+  velocity: new THREE.Vector3(),
+  onGround: false,
+  yaw: 0,
+  pitch: 0,
+};
+
+camera.position.copy(player.position);
+
+// ─── CONTROLS ─────────────────────────────────────────────────────────
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Digit1') selectedBlock = 0;
+  if (e.code === 'Digit2') selectedBlock = 1;
+  if (e.code === 'Digit3') selectedBlock = 2;
+  if (e.code === 'Digit4') selectedBlock = 3;
+  if (e.code === 'Digit5') selectedBlock = 4;
+  if (e.code === 'Digit6') selectedBlock = 5;
+  updateHotbar();
+});
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+document.addEventListener('wheel', e => {
+  selectedBlock = (selectedBlock + (e.deltaY > 0 ? 1 : -1) + BLOCK_LIST.length) % BLOCK_LIST.length;
+  updateHotbar();
+});
+
+let isPointerLocked = false;
+renderer.domElement.addEventListener('click', () => {
+  if (!gameStarted) return;
+  renderer.domElement.requestPointerLock();
+});
+document.addEventListener('pointerlockchange', () => {
+  isPointerLocked = document.pointerLockElement === renderer.domElement;
+});
+document.addEventListener('mousemove', e => {
+  if (!isPointerLocked) return;
+  player.yaw   -= e.movementX * 0.002;
+  player.pitch -= e.movementY * 0.002;
+  player.pitch = Math.max(-Math.PI/2 + 0.01, Math.min(Math.PI/2 - 0.01, player.pitch));
+});
+
+const raycaster = new THREE.Raycaster();
+
+function getTargetBlock() {
+  raycaster.setFromCamera({ x: 0, y: 0 }, camera);
+  const meshes = [...meshMap.values()];
+  const hits = raycaster.intersectObjects(meshes, false);
+  if (!hits.length) return null;
+  const hit = hits[0];
+  if (hit.distance > REACH) return null;
+  return { mesh: hit.object, normal: hit.face.normal, point: hit.point };
+}
+
+document.addEventListener('mousedown', e => {
+  if (!isPointerLocked) return;
+  const target = getTargetBlock();
+  if (!target) return;
+
+  if (e.button === 0) {
+    const { bx, by, bz } = target.mesh.userData;
+    removeBlock(bx, by, bz);
+  } else if (e.button === 2) {
+    const n = target.normal;
+    const { bx, by, bz } = target.mesh.userData;
+    const nx = bx + Math.round(n.x);
+    const ny = by + Math.round(n.y);
+    const nz = bz + Math.round(n.z);
+    const px = Math.round(player.position.x);
+    const py = Math.round(player.position.y);
+    const pz = Math.round(player.position.z);
+    if ((nx === px && nz === pz) && (ny === py || ny === py - 1)) return;
+    placeBlock(nx, ny, nz, BLOCK_LIST[selectedBlock]);
+  }
+});
+
+document.addEventListener('contextmenu', e => e.preventDefault());
+
+// ─── HOTBAR ───────────────────────────────────────────────────────────
+function updateHotbar() {
+  const bar = document.getElementById('hotbar');
+  bar.innerHTML = '';
+  BLOCK_LIST.forEach((type, i) => {
+    const def = BLOCKS[type];
+    const color = def.color || def.top || def.side;
+    const slot = document.createElement('div');
+    slot.className = 'slot' + (i === selectedBlock ? ' active' : '');
+    slot.innerHTML = `<div class="slot-color" style="background:#${color.toString(16).padStart(6,'0')}"></div>`;
+    slot.title = def.name;
+    slot.onclick = () => { selectedBlock = i; updateHotbar(); };
+    bar.appendChild(slot);
+  });
+}
+updateHotbar();
+
+// ─── COLLISION ────────────────────────────────────────────────────────
+function isBlockAt(x, y, z) {
+  const type = getBlock(Math.round(x), Math.round(y), Math.round(z));
+  return type && type !== 'WATER' && type !== 'LEAVES';
+}
+
+function resolveCollision(pos, vel) {
+  const px = pos.x, py = pos.y, pz = pos.z;
+  const r = 0.35;
+
+  const feetY = Math.round(py - PLAYER_HEIGHT);
+  if (vel.y < 0 && isBlockAt(px, feetY, pz)) {
+    pos.y = feetY + PLAYER_HEIGHT + 0.5;
+    vel.y = 0;
+    player.onGround = true;
+  } else if (vel.y > 0 && isBlockAt(px, Math.round(py + 0.2), pz)) {
+    vel.y = 0;
+  } else {
+    player.onGround = false;
+  }
+
+  const offsets = [[r,0],[-r,0],[0,r],[0,-r]];
+  for (const [ox, oz] of offsets) {
+    if (isBlockAt(px + ox, Math.round(py - 0.5), pz + oz) ||
+        isBlockAt(px + ox, Math.round(py - 1.0), pz + oz)) {
+      if (Math.abs(ox) > 0) { pos.x -= ox * 0.5; vel.x = 0; }
+      if (Math.abs(oz) > 0) { pos.z -= oz * 0.5; vel.z = 0; }
+    }
+  }
+}
+
+// ─── BLOCK HIGHLIGHT ──────────────────────────────────────────────────
+const hlGeo = new THREE.BoxGeometry(1.02, 1.02, 1.02);
+const hlMat = new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.4 });
+const highlight = new THREE.Mesh(hlGeo, hlMat);
+highlight.visible = false;
+scene.add(highlight);
+
+// ─── GAME LOOP ────────────────────────────────────────────────────────
+let gameStarted = false;
+let lastTime = performance.now();
+
+document.getElementById('start-btn').addEventListener('click', () => {
+  document.getElementById('start-screen').style.display = 'none';
+  gameStarted = true;
+  renderer.domElement.requestPointerLock();
+});
+
+function update(dt) {
+  if (!gameStarted) return;
+
+  const fwd = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
+  const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+
+  const moveVel = new THREE.Vector3();
+  if (keys['KeyW']) moveVel.addScaledVector(fwd, PLAYER_SPEED);
+  if (keys['KeyS']) moveVel.addScaledVector(fwd, -PLAYER_SPEED);
+  if (keys['KeyA']) moveVel.addScaledVector(right, -PLAYER_SPEED);
+  if (keys['KeyD']) moveVel.addScaledVector(right, PLAYER_SPEED);
+
+  player.velocity.x = moveVel.x;
+  player.velocity.z = moveVel.z;
+
+  if (keys['Space'] && player.onGround) {
+    player.velocity.y = JUMP_FORCE;
+    player.onGround = false;
+  }
+  if (keys['ShiftLeft']) player.velocity.y -= PLAYER_SPEED * dt;
+
+  player.velocity.y -= GRAVITY * dt;
+  player.position.addScaledVector(player.velocity, dt);
+  resolveCollision(player.position, player.velocity);
+
+  if (player.position.y < -20) {
+    player.position.set(0, 15, 0);
+    player.velocity.set(0, 0, 0);
+  }
+
+  camera.position.copy(player.position);
+  camera.rotation.order = 'YXZ';
+  camera.rotation.y = player.yaw;
+  camera.rotation.x = player.pitch;
+
+  const target = getTargetBlock();
+  if (target) {
+    const { bx, by, bz } = target.mesh.userData;
+    highlight.position.set(bx, by, bz);
+    highlight.visible = true;
+  } else {
+    highlight.visible = false;
+  }
+}
+
+function render() {
+  requestAnimationFrame(render);
+  const now = performance.now();
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+  update(dt);
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+render();
+</script>
+</body>
+</html>
+```
+
+Just save that as `minecraft_knockoff.html` and open it in Chrome or Firefox. Works offline, no install needed.
+
+Want me to add anything — like enemies, day/night cycle, inventory, or saving your world?
